@@ -1,0 +1,728 @@
+// ==============================================================================
+// YMUTE HQ — Prisma Schema (PostgreSQL / Neon)
+// ==============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ------------------------------------------------------------------------------
+// Enums
+// ------------------------------------------------------------------------------
+
+enum Role {
+  FOUNDER
+  MEMBER
+}
+
+enum AccountStatus {
+  ACTIVE
+  INVITED
+  SUSPENDED
+  ARCHIVED
+}
+
+enum AvailabilityStatus {
+  AVAILABLE
+  BUSY
+  LIMITED
+  OUT_OF_OFFICE
+}
+
+enum ProjectStatus {
+  PLANNING
+  ACTIVE
+  AT_RISK
+  BLOCKED
+  COMPLETED
+  ON_HOLD
+}
+
+enum MilestoneStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  MISSED
+}
+
+enum TaskStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  BLOCKED
+  IN_REVIEW
+  DONE
+  CANCELLED
+}
+
+enum TaskPriority {
+  URGENT
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum TaskActivityAction {
+  CREATED
+  UPDATED
+  STATUS_CHANGED
+  PRIORITY_CHANGED
+  ASSIGNED
+  REVIEWER_CHANGED
+  DUE_DATE_CHANGED
+  SUBMITTED_FOR_REVIEW
+  APPROVED
+  REJECTED
+  COMMENTED
+  DEPENDENCY_ADDED
+  DEPENDENCY_REMOVED
+  ATTACHMENT_ADDED
+  ARCHIVED
+  RESTORED
+}
+
+enum DailySubmissionState {
+  DRAFT
+  SUBMITTED
+}
+
+enum DailyOverallStatus {
+  ON_TRACK
+  AT_RISK
+  BLOCKED
+}
+
+enum OperationalIssueKind {
+  BLOCKER
+  RISK
+  DEPENDENCY
+}
+
+enum OperationalStatus {
+  OPEN
+  BEING_ADDRESSED
+  WAITING
+  RESOLVED
+  CLOSED
+}
+
+enum ImpactLevel {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum ResourceCategory {
+  BRAND_GUIDELINES
+  PRODUCT_DOCS
+  ENGINEERING_DOCS
+  MARKETING_MATERIALS
+  PARTNERSHIPS
+  INTERNAL_POLICIES
+  OPERATIONAL_DOCS
+}
+
+enum NotificationType {
+  TASK_ASSIGNED
+  DEADLINE_CHANGED
+  DEADLINE_UPCOMING
+  TASK_OVERDUE
+  BLOCKER_REPORTED
+  REVIEW_SUBMITTED
+  TASK_APPROVED
+  TASK_REJECTED
+  DAILY_REPORT_SUBMITTED
+  DECISION_ASSIGNED
+}
+
+enum AuditEntityType {
+  USER
+  INVITATION
+  DEPARTMENT
+  PROJECT
+  MILESTONE
+  TASK
+  DAILY_UPDATE
+  BLOCKER
+  DECISION
+  RESOURCE
+  ATTACHMENT
+  WORKSPACE_SETTINGS
+  AUTH
+}
+
+enum StorageBackend {
+  LOCAL
+  S3
+}
+
+enum DateDisplayFormat {
+  DD_MMM_YYYY
+  YYYY_MM_DD
+  MMM_DD_YYYY
+}
+
+enum TimeDisplayFormat {
+  H12
+  H24
+}
+
+// ------------------------------------------------------------------------------
+// Auth.js & Identity Models
+// ------------------------------------------------------------------------------
+
+model User {
+  id            String        @id @default(cuid())
+  name          String
+  email         String        @unique
+  emailVerified DateTime?
+  passwordHash  String?
+  image         String?
+  role          Role          @default(MEMBER)
+  accountStatus AccountStatus @default(ACTIVE)
+  tokenVersion  Int           @default(0)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  // Auth.js relations
+  accounts Account[]
+  sessions Session[]
+
+  // Team & organization
+  teamProfile       TeamProfile?
+  ledDepartments    Department[]  @relation("DepartmentLead")
+  sentInvitations   Invitation[]  @relation("InvitedBy")
+
+  // Projects & tasks
+  ledProjects       Project[]      @relation("ProjectLead")
+  createdProjects   Project[]      @relation("ProjectCreator")
+  assignedTasks     Task[]         @relation("TaskAssignee")
+  reviewingTasks    Task[]         @relation("TaskReviewer")
+  createdTasks      Task[]         @relation("TaskCreator")
+  approvedTasks     Task[]         @relation("TaskApprover")
+  delegatedTaskEdits TaskEditor[]  @relation("DelegatedEditor")
+  grantedTaskEdits  TaskEditor[]   @relation("DelegatedBy")
+  taskComments      TaskComment[]
+  taskActivities    TaskActivity[]
+
+  // Daily updates
+  dailyUpdates DailyUpdate[]
+
+  // Blockers & decisions
+  ownedBlockers    Blocker[]  @relation("BlockerOwner")
+  reportedBlockers Blocker[]  @relation("BlockerReporter")
+  ownedDecisions   Decision[] @relation("DecisionOwner")
+  reportedDecisions Decision[] @relation("DecisionReporter")
+  finalizedDecisions Decision[] @relation("DecisionDecider")
+
+  // Resources, notifications, attachments, audit
+  ownedResources        Resource[]
+  notificationsReceived Notification[]      @relation("NotificationRecipient")
+  notificationsActed    Notification[]      @relation("NotificationActor")
+  uploadedAttachments   Attachment[]
+  auditLogs             AuditLog[]
+  updatedSettings       WorkspaceSettings[]
+
+  @@index([role, accountStatus])
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model Invitation {
+  id           String    @id @default(cuid())
+  email        String
+  role         Role      @default(MEMBER)
+  departmentId String?
+  token        String    @unique
+  expiresAt    DateTime
+  acceptedAt   DateTime?
+  revokedAt    DateTime?
+  invitedById  String
+  createdAt    DateTime  @default(now())
+
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  invitedBy  User        @relation("InvitedBy", fields: [invitedById], references: [id], onDelete: Restrict)
+
+  @@index([email])
+  @@index([expiresAt])
+}
+
+// ------------------------------------------------------------------------------
+// Organization & Team Models
+// ------------------------------------------------------------------------------
+
+model Department {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?  @db.Text
+  color       String   @default("#FFD600")
+  leadId      String?
+  sortOrder   Int      @default(0)
+  isArchived  Boolean  @default(false)
+  archivedAt  DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  lead         User?         @relation("DepartmentLead", fields: [leadId], references: [id], onDelete: SetNull)
+  members      TeamProfile[]
+  invitations  Invitation[]
+  projects     Project[]
+  tasks        Task[]
+
+  @@index([isArchived, sortOrder])
+}
+
+model TeamProfile {
+  id               String             @id @default(cuid())
+  userId           String             @unique
+  jobTitle         String?
+  departmentId     String?
+  responsibilities String?            @db.Text
+  availability     AvailabilityStatus @default(AVAILABLE)
+  joiningDate      DateTime?          @db.Date
+  timezone         String             @default("Asia/Kolkata")
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  @@index([departmentId])
+}
+
+// ------------------------------------------------------------------------------
+// Projects & Milestones
+// ------------------------------------------------------------------------------
+
+model Project {
+  id              String        @id @default(cuid())
+  sequenceNumber  Int           @unique @default(autoincrement())
+  code            String        @unique
+  name            String
+  description     String?       @db.Text
+  leadId          String
+  departmentId    String
+  status          ProjectStatus @default(PLANNING)
+  startDate       DateTime?     @db.Date
+  targetDate      DateTime?     @db.Date
+  completedAt     DateTime?
+  successCriteria String?       @db.Text
+  notes           String?       @db.Text
+  isArchived      Boolean       @default(false)
+  archivedAt      DateTime?
+  createdById     String
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  lead        User         @relation("ProjectLead", fields: [leadId], references: [id], onDelete: Restrict)
+  createdBy   User         @relation("ProjectCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  department  Department   @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  milestones  Milestone[]
+  tasks       Task[]
+  blockers    Blocker[]
+  decisions   Decision[]
+  attachments Attachment[]
+
+  @@index([status, isArchived])
+  @@index([departmentId, isArchived])
+  @@index([leadId])
+  @@index([targetDate])
+}
+
+model Milestone {
+  id          String          @id @default(cuid())
+  projectId   String
+  title       String
+  description String?         @db.Text
+  targetDate  DateTime?       @db.Date
+  completedAt DateTime?
+  status      MilestoneStatus @default(PENDING)
+  sortOrder   Int             @default(0)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks   Task[]
+
+  @@index([projectId, sortOrder])
+}
+
+// ------------------------------------------------------------------------------
+// Tasks, Dependencies, Delegated Editors, Comments & Activity
+// ------------------------------------------------------------------------------
+
+model Task {
+  id                 String       @id @default(cuid())
+  sequenceNumber     Int          @unique @default(autoincrement())
+  code               String       @unique
+  title              String
+  description        String?      @db.Text
+  assigneeId         String?
+  reviewerId         String?
+  createdById        String
+  departmentId       String
+  projectId          String?
+  milestoneId        String?
+  priority           TaskPriority @default(MEDIUM)
+  status             TaskStatus   @default(NOT_STARTED)
+  startDate          DateTime?    @db.Date
+  dueDate            DateTime?    @db.Date
+  completedAt        DateTime?
+  approvedAt         DateTime?
+  approvedById       String?
+  acceptanceCriteria String?      @db.Text
+  deliverableLinks   Json         @default("[]")
+  sortOrder          Int          @default(0)
+  isArchived         Boolean      @default(false)
+  archivedAt         DateTime?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  assignee   User?       @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  reviewer   User?       @relation("TaskReviewer", fields: [reviewerId], references: [id], onDelete: SetNull)
+  createdBy  User        @relation("TaskCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  approvedBy User?       @relation("TaskApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  department Department  @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  project    Project?    @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  milestone  Milestone?  @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
+
+  dependencies     TaskDependency[]  @relation("DependentTask")
+  blockingTasks    TaskDependency[]  @relation("PrerequisiteTask")
+  authorizedEditors TaskEditor[]
+  comments         TaskComment[]
+  activities       TaskActivity[]
+  dailyUpdateLinks DailyUpdateTask[]
+  blockers         Blocker[]
+  decisions        Decision[]
+  attachments      Attachment[]
+
+  @@index([status, isArchived])
+  @@index([assigneeId, status, isArchived])
+  @@index([reviewerId, status])
+  @@index([projectId, status, isArchived])
+  @@index([departmentId, status])
+  @@index([dueDate, status])
+}
+
+model TaskDependency {
+  id              String   @id @default(cuid())
+  taskId          String
+  dependsOnTaskId String
+  createdAt       DateTime @default(now())
+
+  task          Task @relation("DependentTask", fields: [taskId], references: [id], onDelete: Cascade)
+  dependsOnTask Task @relation("PrerequisiteTask", fields: [dependsOnTaskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, dependsOnTaskId])
+  @@index([dependsOnTaskId])
+}
+
+model TaskEditor {
+  id          String   @id @default(cuid())
+  taskId      String
+  userId      String
+  grantedById String
+  createdAt   DateTime @default(now())
+
+  task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user      User @relation("DelegatedEditor", fields: [userId], references: [id], onDelete: Cascade)
+  grantedBy User @relation("DelegatedBy", fields: [grantedById], references: [id], onDelete: Restrict)
+
+  @@unique([taskId, userId])
+  @@index([userId])
+}
+
+model TaskComment {
+  id               String    @id @default(cuid())
+  taskId           String
+  authorId         String
+  body             String    @db.Text
+  isReviewFeedback Boolean   @default(false)
+  editedAt         DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  task   Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author User @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([taskId, createdAt])
+}
+
+model TaskActivity {
+  id        String             @id @default(cuid())
+  taskId    String
+  actorId   String
+  action    TaskActivityAction
+  metadata  Json               @default("{}")
+  createdAt DateTime           @default(now())
+
+  task  Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([taskId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+// ------------------------------------------------------------------------------
+// Daily Updates (Strictly 1 report per member per working day)
+// ------------------------------------------------------------------------------
+
+model DailyUpdate {
+  id               String               @id @default(cuid())
+  userId           String
+  reportDate       DateTime             @db.Date
+  submissionState  DailySubmissionState @default(DRAFT)
+  overallStatus    DailyOverallStatus   @default(ON_TRACK)
+  completedWork    String               @default("") @db.Text
+  currentWork      String               @default("") @db.Text
+  blockersSummary  String?              @db.Text
+  supportRequired  String?              @db.Text
+  nextDayPlan      String               @default("") @db.Text
+  deliverableLinks Json                 @default("[]")
+  submittedAt      DateTime?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  user        User              @relation(fields: [userId], references: [id], onDelete: Restrict)
+  tasksWorked DailyUpdateTask[]
+
+  @@unique([userId, reportDate])
+  @@index([reportDate, submissionState])
+  @@index([userId, reportDate])
+}
+
+model DailyUpdateTask {
+  dailyUpdateId String
+  taskId        String
+
+  dailyUpdate DailyUpdate @relation(fields: [dailyUpdateId], references: [id], onDelete: Cascade)
+  task        Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@id([dailyUpdateId, taskId])
+  @@index([taskId])
+}
+
+// ------------------------------------------------------------------------------
+// Blockers, Risks, Dependencies & Decisions
+// ------------------------------------------------------------------------------
+
+model Blocker {
+  id             String               @id @default(cuid())
+  sequenceNumber Int                  @unique @default(autoincrement())
+  code           String               @unique
+  kind           OperationalIssueKind @default(BLOCKER)
+  title          String
+  description    String               @db.Text
+  ownerId        String
+  reporterId     String
+  projectId      String?
+  taskId         String?
+  impact         ImpactLevel          @default(MEDIUM)
+  impactNotes    String?              @db.Text
+  requiredAction String?              @db.Text
+  followUpDate   DateTime?            @db.Date
+  status         OperationalStatus    @default(OPEN)
+  resolution     String?              @db.Text
+  resolvedAt     DateTime?
+  isArchived     Boolean              @default(false)
+  archivedAt     DateTime?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  owner       User         @relation("BlockerOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  reporter    User         @relation("BlockerReporter", fields: [reporterId], references: [id], onDelete: Restrict)
+  project     Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  task        Task?        @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  attachments Attachment[]
+
+  @@index([kind, status, isArchived])
+  @@index([ownerId, status])
+  @@index([projectId])
+  @@index([taskId])
+  @@index([followUpDate])
+}
+
+model Decision {
+  id             String            @id @default(cuid())
+  sequenceNumber Int               @unique @default(autoincrement())
+  code           String            @unique
+  title          String
+  description    String            @db.Text
+  ownerId        String
+  reporterId     String
+  decidedById    String?
+  projectId      String?
+  taskId         String?
+  impact         ImpactLevel       @default(MEDIUM)
+  impactNotes    String?           @db.Text
+  requiredAction String?           @db.Text
+  followUpDate   DateTime?         @db.Date
+  status         OperationalStatus @default(OPEN)
+  resolution     String?           @db.Text
+  decidedAt      DateTime?
+  isArchived     Boolean           @default(false)
+  archivedAt     DateTime?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  owner       User         @relation("DecisionOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  reporter    User         @relation("DecisionReporter", fields: [reporterId], references: [id], onDelete: Restrict)
+  decidedBy   User?        @relation("DecisionDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+  project     Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  task        Task?        @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  attachments Attachment[]
+
+  @@index([status, isArchived])
+  @@index([ownerId, status])
+  @@index([projectId])
+  @@index([taskId])
+  @@index([followUpDate])
+}
+
+// ------------------------------------------------------------------------------
+// Resources, Notifications, Attachments, Audit & Workspace Settings
+// ------------------------------------------------------------------------------
+
+model Resource {
+  id          String           @id @default(cuid())
+  title       String
+  category    ResourceCategory
+  description String?          @db.Text
+  externalUrl String?
+  ownerId     String
+  reviewDate  DateTime?        @db.Date
+  isArchived  Boolean          @default(false)
+  archivedAt  DateTime?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  owner       User         @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  attachments Attachment[]
+
+  @@index([category, isArchived])
+  @@index([ownerId])
+  @@index([reviewDate])
+}
+
+model Notification {
+  id          String           @id @default(cuid())
+  recipientId String
+  actorId     String?
+  type        NotificationType
+  title       String
+  message     String           @db.Text
+  entityType  AuditEntityType?
+  entityId    String?
+  linkUrl     String?
+  dedupeKey   String?          @unique
+  readAt      DateTime?
+  createdAt   DateTime         @default(now())
+
+  recipient User  @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor     User? @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([recipientId, readAt, createdAt])
+}
+
+model Attachment {
+  id             String         @id @default(cuid())
+  originalName   String
+  mimeType       String
+  sizeBytes      Int
+  storageBackend StorageBackend @default(LOCAL)
+  storageKey     String         @unique
+  uploadedById   String
+  taskId         String?
+  projectId      String?
+  resourceId     String?
+  blockerId      String?
+  decisionId     String?
+  createdAt      DateTime       @default(now())
+
+  uploadedBy User      @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  task       Task?     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  project    Project?  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  resource   Resource? @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+  blocker    Blocker?  @relation(fields: [blockerId], references: [id], onDelete: Cascade)
+  decision   Decision? @relation(fields: [decisionId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@index([projectId])
+  @@index([resourceId])
+  @@index([blockerId])
+  @@index([decisionId])
+}
+
+model AuditLog {
+  id         String          @id @default(cuid())
+  entityType AuditEntityType
+  entityId   String
+  actorId    String?
+  action     String
+  metadata   Json            @default("{}")
+  createdAt  DateTime        @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model WorkspaceSettings {
+  id                String            @id @default("default")
+  companyName       String            @default("YMUTE")
+  workingDays       Int[]             @default([1, 2, 3, 4, 5])
+  timezone          String            @default("Asia/Kolkata")
+  dateFormat        DateDisplayFormat @default(DD_MMM_YYYY)
+  timeFormat        TimeDisplayFormat @default(H12)
+  dailyReportCutoff String            @default("18:00")
+  updatedById       String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+}
